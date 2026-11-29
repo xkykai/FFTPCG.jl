@@ -1,7 +1,7 @@
 using CairoMakie
 using Makie
 
-include("scaling_benchmark_means.jl")
+include("scaling_benchmark_medians.jl")
 
 const GRIDS = ["Isotropic" => "", "Anisotropic" => "_anisotropic", "Stretched" => "_stretched"]
 
@@ -20,7 +20,7 @@ for kind in ("weak", "strong"), case in ("", "_front")
     axes = Matrix{Axis}(undef, 3, length(GRIDS))
 
     for (col, (grid, suffix)) in enumerate(GRIDS)
-        data = scaling_benchmark_means("./reports/$(kind)scaling$(case)_A100$suffix.jld2")
+        data = scaling_benchmark_medians("./reports/$(kind)scaling$(case)_A100$suffix.jld2")
         points = join(data.local_sizes[1], " × ") * (kind == "weak" ? " per GPU" : " total")
         Label(fig[-1, col], grid; font=:bold, tellwidth=false)
         Label(fig[0, col], points; tellwidth=false)
