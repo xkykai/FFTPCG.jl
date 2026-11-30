@@ -4,7 +4,7 @@ using Statistics
 const PRECONDITIONER_LABELS = ["no" => "No preconditioner",
                                "FFT64" => "FFT64 preconditioner",
                                "FFT32" => "FFT32 preconditioner",
-                               "DiagonallyDominant" => "Diagonally-dominant preconditioner (MITgcm)",
+                               "DiagonallyDominant" => "Diagonally dominant preconditioner (MITgcm)",
                                "ColumnwiseTridiagonal" => "Columnwise tridiagonal preconditioner (MITgcm)",
                                "FFT" => "FFT only (inexact solution)"]
 
