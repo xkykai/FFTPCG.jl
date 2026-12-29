@@ -9,7 +9,7 @@ An FFT-preconditioned Conjugate Gradient solver for the pressure Poisson equatio
 julia +1.13.2 --project -e 'using Pkg; Pkg.instantiate()'
 ```
 
-`LocalPreferences.toml` is specific to each machine, so it isn't tracked. The single-GPU benchmarks ran on an NVIDIA H100 with the CUDA 12.9 toolkit from NVHPC 26.5 and this `LocalPreferences.toml`:
+`LocalPreferences.toml` is specific to each machine, so it isn't tracked. The single-GPU benchmarks ran on an NVIDIA H100 with the CUDA 12.9 toolkit from NVHPC 26.5, `JULIA_CUDA_MEMORY_POOL=none`, `JULIA_NUM_THREADS=8` and this `LocalPreferences.toml`:
 
 ```toml
 [CUDA_Compiler_jll]
