@@ -32,6 +32,8 @@ function parse_commandline()
         help = "Time steps timed"
         arg_type = Int
         default = 20
+      "--output"
+        help = "Path of the JLD2 output file (one per grid type), defaulting to one named after the GPU and grid in ./reports/"
     end
     return parse_args(s)
 end
@@ -59,8 +61,9 @@ layouts = isnothing(args["layout"]) ? ("square", "strip") : (args["layout"],)
 warmup_nsteps = args["warmup-steps"]
 nsteps = args["steps"]
 
-mkpath("./reports/")
-FILE_PATH = joinpath("./reports/", "single_front_$(gpu_model())$(output_suffix(grid_type)).jld2")
+FILE_PATH = something(args["output"],
+                      joinpath("./reports/", "single_front_$(gpu_model())$(output_suffix(grid_type)).jld2"))
+mkpath(dirname(FILE_PATH))
 
 for layout in layouts, (Nx, Ny, Nz) in sizes[Symbol(layout)], precond_name in preconditioners
     isnothing(args["nx"]) || Nx == args["nx"] || continue
