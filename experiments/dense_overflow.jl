@@ -91,7 +91,7 @@ grid = RectilinearGrid(arch, Float64,
                         x = (x₀, x₁),
                         y = (y₀, y₁),
                         z = (z₀, z₁),
-                        topology = (Bounded, Bounded, Bounded))
+                        topology = ((Open, Closed), (Closed, Open), Bounded))
 
 grid = ImmersedBoundaryGrid(grid, GridFittedBottom(bathymetry))
 
