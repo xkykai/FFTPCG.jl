@@ -16,7 +16,7 @@ decades = (10.0 .^ (-1:4), [rich("10", superscript(replace(string(n), "-" => "âˆ
 for kind in ("weak", "strong"), case in ("", "_front")
     fig = Figure(size=(510, 540), fontsize=9, figure_padding=(2, 8, 2, 4))
 
-    ylabels = ["Wall time per time step (s)", "CG iterations per time step", "$(titlecase(kind)) scaling efficiency"]
+    ylabels = ["Wall time per time step (s)", "CG iterations per pressure solve", "$(titlecase(kind)) scaling efficiency"]
     axes = Matrix{Axis}(undef, 3, length(GRIDS))
 
     for (col, (grid, suffix)) in enumerate(GRIDS)

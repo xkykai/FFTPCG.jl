@@ -6,9 +6,9 @@ include("single_benchmark_medians.jl")
 """
     scaling_benchmark_medians(file_path)
 
-GPU counts `ngpus`, the grid size on each GPU `local_sizes`, and the median wall time [s] and CG
-iterations per timed step on rank 0 of every preconditioner in the scaling benchmark `file_path`,
-ordered by GPU count; `NaN` where a preconditioner wasn't run at that GPU count.
+GPU counts `ngpus`, the grid size on each GPU `local_sizes`, and the median wall time [s] per timed
+step and CG iterations per pressure solve on rank 0 of every preconditioner in the scaling
+benchmark `file_path`, ordered by GPU count; `NaN` where a preconditioner wasn't run at that GPU count.
 """
 function scaling_benchmark_medians(file_path)
     jldopen(file_path, "r") do file

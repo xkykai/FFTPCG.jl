@@ -18,7 +18,7 @@ decades = (10.0 .^ (-2:9), [rich("10", superscript(replace(string(n), "-" => "âˆ
 axis_kw = (; xlabel, xscale=log10, yscale=log10, xticks=decades, yticks=decades, xgridvisible=false, ygridvisible=false,
              xminorticks=IntervalsBetween(9), yminorticks=IntervalsBetween(9), xminorticksvisible=true, yminorticksvisible=true)
 axtime = Axis(fig[1, 1]; axis_kw..., ylabel="Wall time per time step (s)")
-axiters = Axis(fig[1, 2]; axis_kw..., ylabel="CG iterations per time step")
+axiters = Axis(fig[1, 2]; axis_kw..., ylabel="CG iterations per\npressure solve")
 axratio = Axis(fig[1, 3]; axis_kw..., ylabel="Method time /\nFFT-only solve time")
 
 for (i, (name, label)) in enumerate(PRECONDITIONER_LABELS)

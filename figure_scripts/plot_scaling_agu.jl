@@ -25,7 +25,7 @@ for (row, kind) in enumerate(("weak", "strong"))
     axis_kw = (; xlabel="Number of GPUs", xscale=log2, xticks=data.ngpus, xgridvisible=false, ygridvisible=false,
                  xminorticksvisible=false)
     axtime = Axis(fig[2row, 1]; axis_kw..., log_kw..., ylabel="Wall time per time step (s)")
-    axiters = Axis(fig[2row, 2]; axis_kw..., log_kw..., ylabel="CG iterations per time step")
+    axiters = Axis(fig[2row, 2]; axis_kw..., log_kw..., ylabel="CG iterations per\npressure solve")
     axefficiency = Axis(fig[2row, 3]; axis_kw..., ylabel="$(titlecase(kind)) scaling efficiency",
                         limits=(nothing, (0, 1.2)), yticks=0:0.2:1)
     hlines!(axefficiency, 1; color=:gray60, linewidth=2, linestyle=:dash)
