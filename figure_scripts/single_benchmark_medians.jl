@@ -11,10 +11,10 @@ const PRECONDITIONER_LABELS = ["no" => "No preconditioner",
 """
     single_benchmark_medians(grid, layout; front=false)
 
-Grid `sizes`, total grid points `N`, and the median wall time [s] and CG iterations per time
-step of every preconditioner benchmarked on the `layout` (`"square"` or `"strip"`) domains of
-the `grid` (`"isotropic"`, `"anisotropic"` or `"stretched"`), with a buoyancy front if `front`,
-ordered by `N`. Preconditioners missing at a size are `NaN`.
+Grid `sizes`, total grid points `N`, and the median wall time [s] per time step and
+CG iterations per pressure solve of every preconditioner benchmarked on the `layout`
+(`"square"` or `"strip"`) domains of the `grid` (`"isotropic"`, `"anisotropic"` or
+`"stretched"`), with a buoyancy front if `front`, ordered by `N`. Preconditioners missing at a size are `NaN`.
 """
 function single_benchmark_medians(grid, layout; front=false)
     case = front ? "single_front" : "single"

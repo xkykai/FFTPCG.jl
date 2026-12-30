@@ -19,7 +19,7 @@ legend_kw = (; tellwidth=false, framevisible=false, patchsize=(24, 10), colgap=1
 
 for case in ("", "_front"), layouts in (["square"], ["square", "strip"])
     fig = Figure(size=(510, 540), fontsize=9, figure_padding=(2, 8, 2, 4))
-    ylabels = ["Wall time per time step (s)", "CG iterations per time step", "Time / FFT-only time"]
+    ylabels = ["Wall time per time step (s)", "CG iterations per pressure solve", "Time / FFT-only time"]
     axes = Matrix{Axis}(undef, 3, length(GRIDS))
 
     for (col, (title, grid)) in enumerate(GRIDS)
