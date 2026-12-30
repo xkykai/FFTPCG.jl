@@ -228,7 +228,10 @@ filename = "dense_overflow_Nx_$(Nx)_Ny_$(Ny)_Nz_$(Nz)_$(pressure_solver_str)_nu4
 FILE_DIR = "./Data/$(filename)"
 mkpath(FILE_DIR)
 
-horizontal_biharmonic = HorizontalScalarBiharmonicDiffusivity(ν=ν₄h, κ=(b=ν₄h, c=ν₄h))
+# No biharmonic flux through the open west and north faces
+@inline ν₄h_interior(x, y, z, t) = ifelse((x > x₀ + Δx / 4) & (y < y₁ - Δy / 4), ν₄h, zero(ν₄h))
+
+horizontal_biharmonic = HorizontalScalarBiharmonicDiffusivity(ν=ν₄h_interior, κ=(b=ν₄h_interior, c=ν₄h_interior))
 vertical_biharmonic   = VerticalScalarBiharmonicDiffusivity(  ν=ν₄z, κ=(b=ν₄z, c=ν₄z))
 closure = (horizontal_biharmonic, vertical_biharmonic)
 
