@@ -32,7 +32,7 @@ function parse_commandline()
         arg_type = Int
         default = 50
       "--output"
-        help = "Path of the JLD2 output file, defaulting to one named after the GPU and grid in ./reports/"
+        help = "Path of the JLD2 output file (one per grid type), defaulting to one named after the GPU and grid in ./reports/"
     end
     return parse_args(s)
 end
