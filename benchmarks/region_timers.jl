@@ -4,7 +4,7 @@ using Oceananigans
 using Oceananigans.AbstractOperations: KernelFunctionOperation
 using Oceananigans.Architectures: architecture, child_architecture
 using Oceananigans.BoundaryConditions: fill_halo_regions!
-using Oceananigans.DistributedComputations: DistributedComputations, Distributed, all_reduce!, alltoall_transpose!
+using Oceananigans.DistributedComputations: DistributedComputations, Distributed, TransposableField, all_reduce!, alltoall_transpose!
 using Oceananigans.Fields: local_dot!
 using Oceananigans.Models.NonhydrostaticModels: NonhydrostaticModels, compute_source_term!, solve_for_pressure!
 using Oceananigans.Solvers: Solvers, ConjugateGradientSolver, VolumeInverseNorm, ZeroMeanGaugeCondition,
@@ -15,18 +15,20 @@ using Oceananigans.Utils: launch!
 # The timed `iterate!` below repeats the statements of the fused iteration in this version
 pkgversion(Oceananigans) == v"0.121.0" || error("region_timers.jl requires Oceananigans 0.121.0")
 
-const REGIONS = (:step, :gc, :pressure, :fft, :alltoall, :alltoall_wait, :allreduce, :allreduce_wait, :local_sum,
-                 :halo, :preconditioner_rhs, :search_direction, :laplacian_with_sums, :update_with_sums, :readback)
+const REGIONS = (:step, :gc, :pressure, :fft, :transpose, :alltoall, :alltoall_wait, :allreduce, :allreduce_wait, :local_sum,
+                 :halo, :halo_wait, :preconditioner_rhs, :search_direction, :laplacian_with_sums, :update_with_sums, :readback)
 
 mutable struct RegionTimers
     detailed :: Bool
-    barrier_before :: Symbol # :allreduce, :alltoall or :nothing
+    barrier_before :: Symbol # :allreduce, :alltoall, :all or :nothing
+    sample_every :: Int # one in this many CG iterations is timed and stands for the others
+    active :: Bool
     seconds :: Dict{Symbol, Float64}
     calls :: Dict{Symbol, Int}
     iterations :: Vector{Int} # CG iterations of every solve in the step
 end
 
-const TIMERS = RegionTimers(false, :nothing, Dict(r => 0.0 for r in REGIONS), Dict(r => 0 for r in REGIONS), Int[])
+const TIMERS = RegionTimers(false, :nothing, 1, true, Dict(r => 0.0 for r in REGIONS), Dict(r => 0 for r in REGIONS), Int[])
 
 function reset_timers!()
     map!(zero, values(TIMERS.seconds))
@@ -38,6 +40,7 @@ end
 synchronize_device() = CUDA.functional() && CUDA.synchronize()
 
 function timed(f, region)
+    TIMERS.active || return f()
     synchronize_device()
     t₀ = time_ns()
     result = f()
@@ -45,6 +48,11 @@ function timed(f, region)
     TIMERS.seconds[region] += (time_ns() - t₀) * 1e-9
     TIMERS.calls[region] += 1
     return result
+end
+
+function timed_barrier(region, comm)
+    TIMERS.barrier_before in (region, :all) && timed(() -> MPI.Barrier(comm), Symbol(region, :_wait))
+    return nothing
 end
 
 """
@@ -88,22 +96,46 @@ end
 function DistributedComputations.alltoall_transpose!(buffer, counts, comm::MPI.Comm)
     transpose!() = invoke(alltoall_transpose!, Tuple{Any, Any, Any}, buffer, counts, comm)
     TIMERS.detailed || return transpose!()
-    TIMERS.barrier_before == :alltoall && timed(() -> MPI.Barrier(comm), :alltoall_wait)
+    timed_barrier(:alltoall, comm)
     return timed(transpose!, :alltoall)
 end
+
+for transpose! in (:transpose_z_to_y!, :transpose_y_to_x!, :transpose_x_to_y!, :transpose_y_to_z!)
+    @eval function DistributedComputations.$transpose!(arch::Distributed, field::TransposableField)
+        transpose!() = invoke(DistributedComputations.$transpose!, Tuple{Any, TransposableField}, arch, field)
+        return TIMERS.detailed ? timed(transpose!, :transpose) : transpose!()
+    end
+end
+
+"""
+    TimedIdentity()
+
+Preconditioner that leaves the residual unchanged and times the parts of the conjugate gradient iteration.
+"""
+struct TimedIdentity end
+
+Solvers.precondition!(z, ::TimedIdentity, r, args...) = r
+Solvers.initialize_precondition_product(::TimedIdentity, template_field) = nothing
 
 #####
 ##### Fused conjugate gradient iteration with every part timed
 #####
 
 const TimedConjugateGradientSolver = ConjugateGradientSolver{<:Any, <:Any, typeof(compute_symmetric_laplacian!), <:Any, <:Any,
-                                                             <:TimedFFTSolver{true}, <:Any, <:ZeroMeanGaugeCondition,
+                                                             <:Union{TimedFFTSolver{true}, TimedIdentity}, <:Any, <:ZeroMeanGaugeCondition,
                                                              <:VolumeInverseNorm, <:Any}
 
 function timed_all_reduce!(sums, arch)
-    TIMERS.barrier_before == :allreduce && arch isa Distributed && timed(() -> MPI.Barrier(arch.communicator), :allreduce_wait)
+    arch isa Distributed && timed_barrier(:allreduce, arch.communicator)
     timed(() -> all_reduce!(+, sums, arch), :allreduce)
     return sums
+end
+
+function timed_fill_halo_regions!(c)
+    arch = architecture(c.grid)
+    arch isa Distributed && timed_barrier(:halo, arch.communicator)
+    timed(() -> fill_halo_regions!(c), :halo)
+    return nothing
 end
 
 function timed_reduce_partial_sums!(sums, partial_sums, arch)
@@ -129,7 +161,7 @@ function Solvers.solve!(x, solver::TimedConjugateGradientSolver, b)
     gauge = solver.enforce_gauge_condition!
     partial_sums = gauge.residual_partial_sums
 
-    timed(() -> fill_halo_regions!(x), :halo)
+    timed_fill_halo_regions!(x)
     timed(:laplacian_with_sums) do
         launch!(arch, grid, :xyz, Solvers._symmetric_laplacian_operator!, q, grid, x, nothing)
     end
@@ -140,11 +172,29 @@ function Solvers.solve!(x, solver::TimedConjugateGradientSolver, b)
 
     tolerance = max(solver.reltol * timed_residual_norm(solver), solver.abstol)
 
+    seconds = copy(TIMERS.seconds)
+    calls = copy(TIMERS.calls)
+    sampled_iterations = 0
+
     while timed(() -> iterating(solver, tolerance), :readback)
+        TIMERS.active = solver.iteration % TIMERS.sample_every == 0
+        sampled_iterations += TIMERS.active
         iterate!(x, solver, b)
     end
 
+    TIMERS.active = true
+    sampled_iterations > 0 && scale_sampled_iterations!(seconds, calls, solver.iteration / sampled_iterations)
+
     return x
+end
+
+# Scale what was added to the timers since `seconds` and `calls` were copied from them
+function scale_sampled_iterations!(seconds, calls, factor)
+    for region in REGIONS
+        TIMERS.seconds[region] = seconds[region] + factor * (TIMERS.seconds[region] - seconds[region])
+        TIMERS.calls[region] = calls[region] + round(Int, factor * (TIMERS.calls[region] - calls[region]))
+    end
+    return nothing
 end
 
 function Solvers.iterate!(x, solver::TimedConjugateGradientSolver, b)
@@ -157,14 +207,18 @@ function Solvers.iterate!(x, solver::TimedConjugateGradientSolver, b)
 
     z = precondition!(solver.preconditioner_product, solver.preconditioner, r)
 
-    partial_sums = view(gauge.laplacian_partial_sums, :, 1:1)
-    timed(() -> launch_columns!(arch, grid, Solvers._column_dot!, partial_sums, grid, z, r), :local_sum)
-    ρ = timed_reduce_partial_sums!(solver.ρ, partial_sums, arch)
+    if z === r
+        ρ = view(gauge.residual_sums, 3:3)
+    else
+        partial_sums = view(gauge.laplacian_partial_sums, :, 1:1)
+        timed(() -> launch_columns!(arch, grid, Solvers._column_dot!, partial_sums, grid, z, r), :local_sum)
+        ρ = timed_reduce_partial_sums!(solver.ρ, partial_sums, arch)
+    end
 
     timed(:search_direction) do
         launch!(arch, grid, :xyz, Solvers._update_search_direction!, p, z, ρ, solver.ρⁱ⁻¹, solver.iteration)
     end
-    timed(() -> fill_halo_regions!(p), :halo)
+    timed_fill_halo_regions!(p)
 
     partial_sums = gauge.laplacian_partial_sums
     timed(:laplacian_with_sums) do
