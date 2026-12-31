@@ -126,6 +126,7 @@ const TimedConjugateGradientSolver = ConjugateGradientSolver{<:Any, <:Any, typeo
                                                              <:VolumeInverseNorm, <:Any}
 
 function timed_all_reduce!(sums, arch)
+    synchronize_device() # MPI reads the sums outside the GPU's stream, also when the timers are inactive
     arch isa Distributed && timed_barrier(:allreduce, arch.communicator)
     timed(() -> all_reduce!(+, sums, arch), :allreduce)
     return sums
