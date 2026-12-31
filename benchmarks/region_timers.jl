@@ -1,0 +1,185 @@
+using CUDA
+using MPI
+using Oceananigans
+using Oceananigans.AbstractOperations: KernelFunctionOperation
+using Oceananigans.Architectures: architecture, child_architecture
+using Oceananigans.BoundaryConditions: fill_halo_regions!
+using Oceananigans.DistributedComputations: DistributedComputations, Distributed, all_reduce!, alltoall_transpose!
+using Oceananigans.Fields: local_dot!
+using Oceananigans.Models.NonhydrostaticModels: NonhydrostaticModels, compute_source_term!, solve_for_pressure!
+using Oceananigans.Solvers: Solvers, ConjugateGradientSolver, VolumeInverseNorm, ZeroMeanGaugeCondition,
+                            compute_preconditioner_rhs!, compute_symmetric_laplacian!, iterate!, iterating, launch_columns!,
+                            number_of_active_cells, precondition!, reduce_partial_sums!, solve!, volume_inverse_weighted
+using Oceananigans.Utils: launch!
+
+# The timed `iterate!` below repeats the statements of the fused iteration in this version
+pkgversion(Oceananigans) == v"0.121.0" || error("region_timers.jl requires Oceananigans 0.121.0")
+
+const REGIONS = (:step, :gc, :pressure, :fft, :alltoall, :alltoall_wait, :allreduce, :allreduce_wait, :local_sum,
+                 :halo, :preconditioner_rhs, :search_direction, :laplacian_with_sums, :update_with_sums, :readback)
+
+mutable struct RegionTimers
+    detailed :: Bool
+    barrier_before :: Symbol # :allreduce, :alltoall or :nothing
+    seconds :: Dict{Symbol, Float64}
+    calls :: Dict{Symbol, Int}
+    iterations :: Vector{Int} # CG iterations of every solve in the step
+end
+
+const TIMERS = RegionTimers(false, :nothing, Dict(r => 0.0 for r in REGIONS), Dict(r => 0 for r in REGIONS), Int[])
+
+function reset_timers!()
+    map!(zero, values(TIMERS.seconds))
+    map!(zero, values(TIMERS.calls))
+    empty!(TIMERS.iterations)
+    return nothing
+end
+
+synchronize_device() = CUDA.functional() && CUDA.synchronize()
+
+function timed(f, region)
+    synchronize_device()
+    t₀ = time_ns()
+    result = f()
+    synchronize_device()
+    TIMERS.seconds[region] += (time_ns() - t₀) * 1e-9
+    TIMERS.calls[region] += 1
+    return result
+end
+
+"""
+    TimedPressureSolver(solver)
+
+Pressure solver that charges the whole of `solve_for_pressure!` to `:pressure`.
+"""
+struct TimedPressureSolver{S}
+    solver :: S
+end
+
+function NonhydrostaticModels.solve_for_pressure!(pressure, timed_solver::TimedPressureSolver, free_surface, Ũ, Δt)
+    timed(() -> solve_for_pressure!(pressure, timed_solver.solver, free_surface, Ũ, Δt), :pressure)
+    push!(TIMERS.iterations, solver_iterations(timed_solver.solver))
+    return pressure
+end
+
+"""
+    TimedFFTSolver{D}(solver)
+
+FFT solver, used as a pressure solver or as a CG preconditioner, that charges its `solve!` to `:fft`.
+With `D = true`, a conjugate gradient solver it preconditions also times the parts of its iteration.
+"""
+struct TimedFFTSolver{D, S}
+    solver :: S
+    TimedFFTSolver{D}(solver::S) where {D, S} = new{D, S}(solver)
+end
+
+Solvers.solve!(x, fft::TimedFFTSolver) = timed(() -> solve!(x, fft.solver), :fft)
+
+NonhydrostaticModels.compute_source_term!(fft::TimedFFTSolver, free_surface, Ũ, Δt) =
+    compute_source_term!(fft.solver, free_surface, Ũ, Δt)
+
+function Solvers.precondition!(z, fft::TimedFFTSolver{D}, r, args...) where D
+    rhs!() = compute_preconditioner_rhs!(fft.solver, r)
+    D ? timed(rhs!, :preconditioner_rhs) : rhs!()
+    solve!(z, fft)
+    return z
+end
+
+function DistributedComputations.alltoall_transpose!(buffer, counts, comm::MPI.Comm)
+    transpose!() = invoke(alltoall_transpose!, Tuple{Any, Any, Any}, buffer, counts, comm)
+    TIMERS.detailed || return transpose!()
+    TIMERS.barrier_before == :alltoall && timed(() -> MPI.Barrier(comm), :alltoall_wait)
+    return timed(transpose!, :alltoall)
+end
+
+#####
+##### Fused conjugate gradient iteration with every part timed
+#####
+
+const TimedConjugateGradientSolver = ConjugateGradientSolver{<:Any, <:Any, typeof(compute_symmetric_laplacian!), <:Any, <:Any,
+                                                             <:TimedFFTSolver{true}, <:Any, <:ZeroMeanGaugeCondition,
+                                                             <:VolumeInverseNorm, <:Any}
+
+function timed_all_reduce!(sums, arch)
+    TIMERS.barrier_before == :allreduce && arch isa Distributed && timed(() -> MPI.Barrier(arch.communicator), :allreduce_wait)
+    timed(() -> all_reduce!(+, sums, arch), :allreduce)
+    return sums
+end
+
+function timed_reduce_partial_sums!(sums, partial_sums, arch)
+    timed(() -> reduce_partial_sums!(sums, partial_sums, child_architecture(arch)), :local_sum)
+    return timed_all_reduce!(sums, arch)
+end
+
+function timed_residual_norm(solver)
+    r = solver.residual
+    V⁻¹r = KernelFunctionOperation{Center, Center, Center}(volume_inverse_weighted, r.grid, r)
+    n² = zeros(r.grid, 1)
+    timed(() -> local_dot!(n², V⁻¹r, V⁻¹r), :local_sum)
+    timed_all_reduce!(n², architecture(r.grid))
+    return timed(() -> sqrt(CUDA.@allowscalar n²[1]), :readback)
+end
+
+function Solvers.solve!(x, solver::TimedConjugateGradientSolver, b)
+    solver.iteration = 0
+    r = solver.residual
+    q = solver.linear_operator_product
+    grid = r.grid
+    arch = architecture(grid)
+    gauge = solver.enforce_gauge_condition!
+    partial_sums = gauge.residual_partial_sums
+
+    timed(() -> fill_halo_regions!(x), :halo)
+    timed(:laplacian_with_sums) do
+        launch!(arch, grid, :xyz, Solvers._symmetric_laplacian_operator!, q, grid, x, nothing)
+    end
+    timed(:update_with_sums) do
+        launch_columns!(arch, grid, Solvers._initialize_residual!, partial_sums, r, grid, x, b, q)
+    end
+    timed_reduce_partial_sums!(gauge.residual_sums, partial_sums, arch)
+
+    tolerance = max(solver.reltol * timed_residual_norm(solver), solver.abstol)
+
+    while timed(() -> iterating(solver, tolerance), :readback)
+        iterate!(x, solver, b)
+    end
+
+    return x
+end
+
+function Solvers.iterate!(x, solver::TimedConjugateGradientSolver, b)
+    r = solver.residual
+    p = solver.search_direction
+    q = solver.linear_operator_product
+    grid = r.grid
+    arch = architecture(grid)
+    gauge = solver.enforce_gauge_condition!
+
+    z = precondition!(solver.preconditioner_product, solver.preconditioner, r)
+
+    partial_sums = view(gauge.laplacian_partial_sums, :, 1:1)
+    timed(() -> launch_columns!(arch, grid, Solvers._column_dot!, partial_sums, grid, z, r), :local_sum)
+    ρ = timed_reduce_partial_sums!(solver.ρ, partial_sums, arch)
+
+    timed(:search_direction) do
+        launch!(arch, grid, :xyz, Solvers._update_search_direction!, p, z, ρ, solver.ρⁱ⁻¹, solver.iteration)
+    end
+    timed(() -> fill_halo_regions!(p), :halo)
+
+    partial_sums = gauge.laplacian_partial_sums
+    timed(:laplacian_with_sums) do
+        launch_columns!(arch, grid, Solvers._symmetric_laplacian_with_sums!, partial_sums, q, grid, p, nothing)
+    end
+    timed_reduce_partial_sums!(gauge.laplacian_sums, partial_sums, arch)
+
+    partial_sums = gauge.residual_partial_sums
+    timed(:update_with_sums) do
+        launch_columns!(arch, grid, Solvers._update_solution_and_residual!, partial_sums, x, r, grid, p, q, ρ, solver.ρⁱ⁻¹,
+                        gauge.laplacian_sums, gauge.residual_sums, number_of_active_cells(gauge))
+    end
+    timed_reduce_partial_sums!(gauge.residual_sums, partial_sums, arch)
+
+    solver.iteration += 1
+
+    return nothing
+end
