@@ -70,6 +70,9 @@ nranks = MPI.Comm_size(comm)
 arch = !args["cpu"] ? benchmark_architecture() :
        nranks == 1 ? CPU() : Distributed(CPU(); partition = Partition(x = Equal()), synchronized_communication = false)
 
+host_staged = DistributedComputations.stages_communication_through_host(arch)
+rank == 0 && @info "MPI messages staged through host memory: $host_staged"
+
 gather_ranks(values) = (all_values = MPI.Gather(vec(values), comm; root = 0); rank == 0 ? reshape(all_values, size(values)..., nranks) : nothing)
 
 const UNTIMED = ("none", "none_repeat")
@@ -203,7 +206,8 @@ for grid_type in split(args["grids"], ','), solver_name in split(args["solvers"]
             jldopen(output, "a") do file
                 file[key] = (; results..., regions = REGIONS, scaling = args["scaling"], global_size = global_size(grid_type),
                              maxiter = args["maxiter"], sample_every = args["sample-every"], devices, versions,
-                             commit, julia = string(VERSION), mpi = MPI.Get_library_version(), job = get(ENV, "SLURM_JOB_ID", ""))
+                             commit, julia = string(VERSION), mpi = MPI.Get_library_version(), host_staged,
+                             job = get(ENV, "SLURM_JOB_ID", get(ENV, "PBS_JOBID", "")))
             end
         end
         summary = mode == "isolated" ? "done" : "finite = $(results.finite), CG iterations per solve $(extrema(results.iterations)), " *
